@@ -1,0 +1,3 @@
+[submodule "course"]
+	path = vendor/mobile_manipulation
+	url = https://github.com/PIControlLab/mobile_manipulation.git

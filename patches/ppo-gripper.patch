@@ -1,0 +1,6 @@
+--- a/skills/library/learned/common.py
++++ b/skills/library/learned/common.py
+@@ -88,2 +88,3 @@
+         self.context.scene.step(0.0, 0.0, action[:7]*MAX_JOINT_DELTA, low + (action[7] + 1)/2*(high - low))
++        self.context.gripper = float(action[7])
+         self.context.counted()

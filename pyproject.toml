@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mobile-panda-agent"
+version = "0.1.0"
+description = "Single-agent planning over the mobile Panda course simulator"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+panda-agent = "panda_agent.__main__:main"
+
+[tool.setuptools]
+packages = ["panda_agent"]
