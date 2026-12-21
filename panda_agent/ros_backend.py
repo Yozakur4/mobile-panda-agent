@@ -66,6 +66,11 @@ class RosBackend:
         result = _payload(msg)
         if (self._pending and result.get("request_id") == self._pending
                 and isinstance(result.get("success"), bool)):
+            # The pinned bridge emits these errors before queueing the command.
+            if not result["success"] and result.get("message") in (
+                "simulation is not ready", "command queue full; reduce publish rate"
+            ):
+                result["info"] = {"rejected": True}
             self._result = result
 
     def _wait(self, predicate, deadline, what):

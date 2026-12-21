@@ -13,4 +13,4 @@ dependencies = []
 panda-agent = "panda_agent.__main__:main"
 
 [tool.setuptools]
-packages = ["panda_agent"]
+packages = ["panda_agent", "panda_agent.evaluation"]

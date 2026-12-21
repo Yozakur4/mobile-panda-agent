@@ -96,3 +96,15 @@ class ChatPlanner:
                 or any(a not in options for a in actions)):
             raise ValueError("模型输出超出允许的动作集合或步数")
         return actions
+
+    def select_strategy(self, goal, summary, options, advice):
+        """Only the high-level Agent can choose to consult or override the tool."""
+        result = self._ask(
+            '为整次台面移放选择一种策略。仅从 options 选取，classical 是传统控制，ppo 是预训练策略。'
+            '若提供 consult 可先查询一次 UCB。advice 仅作参考，可改选另一种可行策略。'
+            '返回 {"strategy":"classical","reason":"简短说明选择依据"}。',
+            {"goal": asdict(goal), "observation": summary, "options": options, "advice": advice})
+        strategy, reason = result.get("strategy"), result.get("reason")
+        if strategy not in options or not isinstance(reason, str) or not reason.strip():
+            raise ValueError("模型返回的策略不在候选范围内或缺少选择原因")
+        return strategy, reason.strip()

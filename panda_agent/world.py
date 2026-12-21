@@ -73,10 +73,9 @@ class World:
                 and TABLE_Z - 0.01 < xyz[2] < TABLE_Z + 0.08 and self.width > 0.065)
 
     def ppo_eligible(self, goal):
-        if goal.kind != "move" or goal.zone != "B" or goal.item not in ITEMS.values():
-            return False
-        x, y, _ = self.positions[goal.item]
-        return -3.46 <= x <= -3.30 and -1.62 <= y <= -1.26
+        """Compatibility entry point. PPO policy limits live in the adapter."""
+        from .ppo_adapter import eligible
+        return eligible(goal, self)
 
     def clear(self, goal):
         return all(name == goal.item or dist(pos[:2], ZONES[goal.zone]) >= 0.10

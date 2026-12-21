@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from .tool_registry import candidates
 from .tools import disturbed, params_for, settled, stages, verify
 from .world import Goal, World
 
@@ -28,7 +29,7 @@ def available(goal, state, actions, completed):
     if goal.kind == "move":
         if not state.clear(goal):
             raise ValueError("目标区域被占用，请检查场景")
-        if actions[0] in completed:
+        if completed:
             if not state.grasped(goal.item):
                 raise ValueError("已失去持物证据，停止放置并检查夹爪")
             return [actions[1]]
@@ -36,21 +37,25 @@ def available(goal, state, actions, completed):
             raise ValueError("物体已离开 PPO 工作区")
         if state.width < 0.065:
             raise ValueError("夹爪未完全打开，无法确认空手")
+        if not candidates(goal, state):
+            raise ValueError("物体不在当前台面或抓取条件已变化")
         return [actions[0], "reset_arm", "navigate"]
     if state.width < 0.065:
         raise ValueError("开关抽屉需要空手")
-    if goal.kind == "cycle" and "open" not in completed:
+    if goal.kind == "cycle" and not completed:
         return ["open", "reset_arm"]
     return [actions[-1], "reset_arm"]
 
 
 def run(backend: Backend, goal: Goal, *, mode="react", model=None, strategy="classical",
-        max_steps=10, emit=None) -> Episode:
+        max_steps=10, emit=None, expected_trajectory=None) -> Episode:
     result = Episode()
     actions = stages(goal, strategy)
-    completed = set()
+    completed = 0  # Only verified task stages advance this cursor.
     state = World.read(backend.observe())
     initial = state
+    if expected_trajectory is not None and initial.trajectory != expected_trajectory:
+        return Episode(reason="规划后场景已重置，终止本次任务")
     if goal.item and goal.item not in state.positions:
         raise ValueError(f"场景中找不到 {goal.item}")
     if strategy == "ppo" and not state.ppo_eligible(goal):
@@ -95,10 +100,17 @@ def run(backend: Backend, goal: Goal, *, mode="react", model=None, strategy="cla
                 raise ValueError("状态已变化，动作不再可用")
 
         params = params_for(name, goal)
-        event = dict(action=name, params=params, before=state.summary(goal))
+        if name == "navigate":
+            subgoal = f"reach:{goal.dock}"
+        else:
+            subgoal = f"{goal.kind}:{completed + 1}:{actions[completed]}"
+        event = dict(step_id=len(result.events) + 1, subgoal=subgoal, action=name,
+                     params=params, before=state.summary(goal))
         stop = False
         try:
             receipt = backend.execute(name, params, guard=guard)
+            event["rejected"] = (receipt.get("info") or {}).get("rejected") is True
+            event["request_id"] = receipt.get("request_id")
             after = World.read(backend.observe())
             if goal.item and goal.item not in after.positions:
                 raise ValueError("动作后状态缺少目标物体")
@@ -120,9 +132,9 @@ def run(backend: Backend, goal: Goal, *, mode="react", model=None, strategy="cla
                 if moved:
                     ok, stop, message = False, True, f"邻物位移超过 2 cm {moved}"
             elif not ok and name in ("place", "rl_place"):
+                event["uncertain"] = True
                 stop, message = True, f"放置后状态不确定，停止重复下发。{message}"
-            event.update(ok=ok, message=message, request_id=receipt.get("request_id"),
-                         after=after.summary(goal))
+            event.update(ok=ok, message=message, after=after.summary(goal))
             state = after
         except (TimeoutError, ValueError) as exc:
             event.update(ok=False, message=str(exc), uncertain=True)
@@ -135,8 +147,9 @@ def run(backend: Backend, goal: Goal, *, mode="react", model=None, strategy="cla
                 result.reason = event["message"] or "执行失败"
                 return result
             continue
-        completed.add(name)
-        if (goal.kind == "visit" and state.at(goal.dock)) or (actions and name == actions[-1]):
+        if actions and name == actions[completed]:
+            completed += 1
+        if (goal.kind == "visit" and state.at(goal.dock)) or (actions and completed == len(actions)):
             result.success, result.reason = True, "目标已核验"
             return result
     result.reason = "达到动作上限"

@@ -117,3 +117,12 @@ class RosBackendTest(unittest.TestCase):
         self.node.destroy_node.assert_called_once()
         self.executor.shutdown.assert_called_once()
         self.context.try_shutdown.assert_called_once()
+
+    def test_pre_dispatch_failure_is_not_a_grasp_failure(self):
+        self.emit("status", {"type": "ready"})
+        for reason in ("simulation is not ready", "command queue full; reduce publish rate"):
+            self.frames(1, 2)
+            self.emit("skill_result", lambda: {"request_id": self.sent[-1]["request_id"],
+                                               "success": False, "message": reason, "info": {}})
+            reply = self.backend.execute("pick", {"object": "pear"})
+            self.assertTrue(reply["info"].get("rejected"))

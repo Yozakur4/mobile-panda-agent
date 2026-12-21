@@ -1,19 +1,18 @@
 """Run an offline demo, or explicitly select the course ROS simulator."""
 import argparse
 from contextlib import closing
-from dataclasses import asdict
 import json
 import sqlite3
 import sys
-from time import monotonic
+from uuid import uuid4
 
-from .agent import run
+from .contracts import TrialContext
 from .memory import PreferenceStore
 from .mock_backend import MockBackend
 from .planner import ChatPlanner, parse_task, resolve
 from .ros_backend import RosBackend
 from .strategy import ContextUCB
-from .world import World
+from .trial import run_trial
 
 
 def arguments(argv):
@@ -22,8 +21,10 @@ def arguments(argv):
     parser.add_argument("--backend", choices=["mock", "ros"], default="mock")
     parser.add_argument("--planner", choices=["rule", "llm"], default="rule")
     parser.add_argument("--mode", choices=["once", "react"], default="react")
-    parser.add_argument("--strategy", choices=["classical", "ppo", "ucb"], default="classical")
-    parser.add_argument("--inject", choices=["none", "miss", "reject", "timeout", "false-success"],
+    parser.add_argument("--strategy", choices=["classical", "ppo", "llm", "ucb"], default="classical",
+                        help="固定传统、固定 PPO、模型自主选择或 Agent 可咨询 UCB")
+    parser.add_argument("--scenario", default="default", help="试验条件标签，按标签隔离策略统计")
+    parser.add_argument("--inject", choices=["none", "miss", "reject", "timeout", "false-success", "shift"],
                         default="none", help="仅用于 mock")
     parser.add_argument("--correct", choices=["A", "B"], help="当前任务执行前改放区域")
     parser.add_argument("--user", default="default")
@@ -33,6 +34,10 @@ def arguments(argv):
     args = parser.parse_args(argv)
     if args.backend == "ros" and args.inject != "none":
         parser.error("异常注入仅可用于 mock")
+    if args.strategy == "llm" and args.planner != "llm":
+        parser.error("--strategy llm 需要 --planner llm")
+    if not args.scenario.strip():
+        parser.error("--scenario 不能为空")
     if not 1 <= args.max_steps <= 50:
         parser.error("动作预算范围为 1 到 50")
     return args
@@ -53,29 +58,26 @@ def main(argv=None):
                 preferences.remember(args.user, goal.item, goal.zone)
                 log("preference_saved", item=goal.item, zone=goal.zone)
                 return 0
-        if args.strategy != "classical" and (goal.kind != "move" or goal.zone != "B"):
-            raise ValueError("PPO 和 UCB 对照仅支持玄关台 B 区移放")
-        start = monotonic()
-        backend = MockBackend(args.inject) if args.backend == "mock" else RosBackend(args.timeout)
+        if args.strategy in ("ppo", "llm") and goal.kind != "move":
+            raise ValueError("策略对照只支持移放任务")
+        if args.inject == "shift" and goal.kind != "move":
+            raise ValueError("移动物体干扰仅适用于移放任务")
+        context = TrialContext(task_id=uuid4().hex, trial_id=uuid4().hex,
+                               backend=args.backend, mode=args.mode, planner=args.planner,
+                               group=args.strategy, inject=args.inject, item=goal.item,
+                               zone=goal.zone, scenario=args.scenario)
+        backend = (MockBackend(args.inject, shift_item=goal.item) if args.backend == "mock"
+                   else RosBackend(args.timeout))
         with closing(backend), closing(ContextUCB(args.db)) as selector:
-            context = "/".join((args.backend, args.mode, args.planner, args.inject, goal.item, goal.zone))
-            selected = args.strategy
-            if selected == "ucb":
-                world = World.read(backend.observe())
-                if goal.item not in world.positions or not world.ppo_eligible(goal):
-                    raise ValueError("两策略对照要求目标物体在共同工作区内")
-                selected = selector.choose(context)
-            log("start", backend=args.backend, mode=args.mode, planner=args.planner, goal=asdict(goal),
-                strategy=selected, inject=args.inject)
-            result = run(backend, goal, mode=args.mode, model=model, strategy=selected,
-                         max_steps=args.max_steps, emit=lambda e: log("step", **e))
-            if (args.strategy == "ucb" and not any(e.get("uncertain") for e in result.events)
-                    and any(e["action"] in ("pick", "rl_pick_move") for e in result.events)):
-                selector.record(context, selected, result.success)
-                log("stats", context=context, counts=selector.stats(context))
-            log("finish", success=result.success, reason=result.reason, steps=len(result.events),
-                seconds=round(monotonic() - start, 3))
-            return 0 if result.success else 1
+            def emit(row):
+                if row["event"] == "finish" and row["recorded"]:
+                    log("stats", task_id=context.task_id, trial_id=context.trial_id,
+                        context=context.key, counts=selector.stats(context.key))
+                log(**row)
+
+            result = run_trial(backend, goal, context, selector, model=model,
+                               max_steps=args.max_steps, emit=emit)
+            return 0 if result["success"] else 1
     except (ValueError, RuntimeError, OSError, ImportError, sqlite3.Error) as exc:
         print(f"无法完成任务。{exc}", file=sys.stderr)
         return 2
